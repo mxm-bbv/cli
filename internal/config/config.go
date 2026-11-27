@@ -72,14 +72,15 @@ type Config struct {
 	DisablePassauth  bool `yaml:"disable_password_auth"`
 
 	// Optional feature toggles
-	EnableFirewall    bool `yaml:"enable_firewall"`     // UFW + fail2ban + DOCKER-USER
-	EnableAutoUpdates bool `yaml:"enable_auto_updates"` // unattended-upgrades
-	AutoReboot        bool `yaml:"auto_reboot"`         // …and reboot at 04:00 when an update needs it
-	EnableBaseTuning  bool `yaml:"enable_base_tuning"`  // hostname/tz/swap/utils
-	EnableLogRotation bool `yaml:"enable_log_rotation"` // docker daemon.json
-	HardenKernel      bool `yaml:"harden_kernel"`       // sysctl: redirects, source routing, BPF, kptr
-	InstallPortainer  bool `yaml:"install_portainer"`
-	InstallWatchtower bool `yaml:"install_watchtower"`
+	EnableFirewall    bool   `yaml:"enable_firewall"`            // UFW + fail2ban + DOCKER-USER
+	EnableAutoUpdates bool   `yaml:"enable_auto_updates"`        // unattended-upgrades
+	AutoReboot        bool   `yaml:"auto_reboot"`                // …and reboot when an update needs it
+	AutoRebootTime    string `yaml:"auto_reboot_time,omitempty"` // HH:MM in the server's own time; empty is 04:00
+	EnableBaseTuning  bool   `yaml:"enable_base_tuning"`         // hostname/tz/swap/utils
+	EnableLogRotation bool   `yaml:"enable_log_rotation"`        // docker daemon.json
+	HardenKernel      bool   `yaml:"harden_kernel"`              // sysctl: redirects, source routing, BPF, kptr
+	InstallPortainer  bool   `yaml:"install_portainer"`
+	InstallWatchtower bool   `yaml:"install_watchtower"`
 
 	// Tailscale is installed during setup; logging in is a separate, later
 	// step (`forge tailscale`) unless an auth key is supplied. TailscaleSSH

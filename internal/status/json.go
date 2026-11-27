@@ -58,9 +58,11 @@ type Report struct {
 	} `json:"alerting"`
 	// AutoUpdate: the timer that installs newer releases, and its last look (forge ≥ 0.7.1).
 	AutoUpdate update.AutoState `json:"auto_update"`
-	NextAudit  string           `json:"next_audit"`
-	Tripwire   bool             `json:"tripwire"`
-	Swap       bool             `json:"swap"`
+	// Updates: how the server takes its security updates (forge ≥ 0.13).
+	Updates   steps.UpdatesState `json:"updates"`
+	NextAudit string             `json:"next_audit"`
+	Tripwire  bool               `json:"tripwire"`
+	Swap      bool               `json:"swap"`
 }
 
 // Collect gathers the report. It changes nothing.
@@ -114,6 +116,7 @@ func Collect(version string) Report {
 	}
 	r.Tripwire = tripwire.Installed()
 	r.AutoUpdate = update.State()
+	r.Updates = steps.ReadUpdatesState()
 	r.Swap = strings.TrimSpace(cmd("swapon", "--show")) != ""
 	return r
 }
