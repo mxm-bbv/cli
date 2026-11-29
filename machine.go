@@ -360,6 +360,17 @@ var modules = []module{
 		after: func(map[string]string) { rememberAgentRemoved() },
 	},
 	{
+		Name:        "tailscale-remove",
+		Title:       "Remove Tailscale",
+		Description: "Takes Tailscale off the server — it leaves the tailnet, the package goes with its state, then its apt source and the firewall's trust in tailscale0 — for a server reached over the internet instead. Refuses while SSH answers only over Tailscale. The tailscale module brings it back.",
+		Danger:      true,
+		build: func(map[string]string) ([]steps.Step, *steps.Context, error) {
+			cfg, _ := loadState()
+			return steps.RemoveTailscaleSteps(cfg)
+		},
+		after: func(map[string]string) { rememberTailscaleRemoved() },
+	},
+	{
 		Name:        "github",
 		Title:       "GitHub deploy keys",
 		Description: "Gives the deploy user a read-only deploy key for each repository, registered through the GitHub API: approve once with a one-time code. git clone git@github.com:owner/repo.git then works on the server.",
