@@ -124,3 +124,46 @@ func TestValidAgentSecret(t *testing.T) {
 		}
 	}
 }
+
+func TestValidAlertWebhook(t *testing.T) {
+	long := "https://m.example/" + strings.Repeat("a", 290)
+	for in, ok := range map[string]bool{
+		"https://hosting.example.com/api/alerts": true,
+		"https://hosting.example.com:8443/a?b=c": true,
+		"":                                       false,
+		"http://hosting.example.com/a":           false,
+		"https:///path":                          false,
+		"ftp://hosting.example.com":              false,
+		"https://host.example/a b":               false,
+		"https://host.example/a'b":               false,
+		"https://host.example/a\"b":              false,
+		"https://host.example/$(id)":             false,
+		"https://host.example/`id`":              false,
+		"https://host.example/a\\b":              false,
+		"https://host.example/a\nb":              false,
+		"https://host.example/a\tb":              false,
+		long:                                     false,
+	} {
+		if err := ValidAlertWebhook(in); (err == nil) != ok {
+			t.Errorf("ValidAlertWebhook(%q) = %v, want ok=%v", in, err, ok)
+		}
+	}
+}
+
+func TestValidAlertWebhookToken(t *testing.T) {
+	for in, ok := range map[string]bool{
+		strings.Repeat("a", 32):        true,
+		strings.Repeat("A1_-", 32):     true,
+		strings.Repeat("a", 128):       true,
+		strings.Repeat("a", 31):        false,
+		strings.Repeat("a", 129):       false,
+		strings.Repeat("a", 31) + "$":  false,
+		strings.Repeat("a", 31) + "\n": false,
+		strings.Repeat("a", 31) + " ":  false,
+		"":                             false,
+	} {
+		if err := ValidAlertWebhookToken(in); (err == nil) != ok {
+			t.Errorf("ValidAlertWebhookToken(%q) = %v, want ok=%v", in, err, ok)
+		}
+	}
+}

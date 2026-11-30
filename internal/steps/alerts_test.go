@@ -55,3 +55,26 @@ func TestAlertScriptsCallThisForge(t *testing.T) {
 		t.Error("a script still talks to Telegram past forge alert")
 	}
 }
+
+// A webhook-only server writes an env that sources cleanly and reads back as
+// "module"; the scripts name their kinds.
+func TestAlertsEnvForTheModuleOnly(t *testing.T) {
+	cfg := config.Default()
+	cfg.AlertWebhookURL, cfg.AlertWebhookToken = "https://hosting.example.com/alerts?x=1&y=2", "abcdefghijklmnopqrstuvwxyz012345"
+	env := filepath.Join(t.TempDir(), "alerts.env")
+	if err := os.WriteFile(env, []byte(alertsEnv(cfg, nil)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("sh", "-c", `. "$1" && printf '%s|%s|%s' "$ALERT_WEBHOOK_URL" "$ALERT_WEBHOOK_TOKEN" "$TELEGRAM_BOT_TOKEN"`, "sh", env).CombinedOutput()
+	if err != nil || string(out) != "https://hosting.example.com/alerts?x=1&y=2|abcdefghijklmnopqrstuvwxyz012345|" {
+		t.Fatalf("shell read %q (%v)", out, err)
+	}
+	if set := alerts.SettingsFrom(alerts.ParseEnv(alertsEnv(cfg, nil))); set.Sink() != "module" || !set.Configured {
+		t.Fatalf("Go read %+v", set)
+	}
+	for kind, script := range map[string]string{"health": healthScript, "audit": auditNotifyScript} {
+		if !strings.Contains(script, "--kind "+kind) {
+			t.Errorf("%s script has no kind", kind)
+		}
+	}
+}

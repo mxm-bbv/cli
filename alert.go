@@ -13,7 +13,7 @@ import (
 // runAlert is `forge alert`: forge's own scripts talking to Telegram, not a
 // command for people (they set alerts up with the wizard or the alerts module).
 //
-//	forge alert send [--urgent] [--key K --every 6h] MESSAGE   (or the message on stdin)
+//	forge alert send [--urgent] [--kind K] [--key K --every 6h] MESSAGE   (or the message on stdin)
 //	forge alert login     an sshd login: pam_exec's PAM_USER and PAM_RHOST
 //	forge alert digest    the daily summary, when it's due
 func runAlert(args []string) int {
@@ -57,6 +57,12 @@ func parseAlert(args []string, stdin io.Reader) (alerts.Alert, error) {
 			a.Urgent = true
 			args = args[1:]
 			continue
+		case "--kind":
+			if len(args) < 2 {
+				return a, fmt.Errorf("--kind needs a value")
+			}
+			a.Kind = alerts.NormalizeKind(args[1])
+			args = args[2:]
 		case "--key", "--every":
 			if len(args) < 2 {
 				return a, fmt.Errorf("%s needs a value", args[0])

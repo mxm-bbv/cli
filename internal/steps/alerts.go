@@ -1,6 +1,7 @@
 package steps
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -44,12 +45,28 @@ func alertsStep() Step {
 
 			// alerts.env is sourced by root-run shell scripts, so a value with
 			// $(…) or a newline would execute as root. Only accept the shapes
-			// Telegram actually issues.
-			if err := config.ValidTelegramToken(cfg.TelegramBotToken); err != nil {
-				return err
+			// Telegram and the module actually issue. Either sink alone is
+			// enough.
+			telegram := cfg.TelegramBotToken != "" || cfg.AlertsChatID != ""
+			module := cfg.AlertWebhookURL != "" || cfg.AlertWebhookToken != ""
+			if !telegram && !module {
+				return errors.New("alerts need somewhere to go: a Telegram bot (token and chat) or the module's address and token")
 			}
-			if err := config.ValidTelegramChatID(cfg.AlertsChatID); err != nil {
-				return err
+			if telegram {
+				if err := config.ValidTelegramToken(cfg.TelegramBotToken); err != nil {
+					return err
+				}
+				if err := config.ValidTelegramChatID(cfg.AlertsChatID); err != nil {
+					return err
+				}
+			}
+			if module {
+				if err := config.ValidAlertWebhook(cfg.AlertWebhookURL); err != nil {
+					return err
+				}
+				if err := config.ValidAlertWebhookToken(cfg.AlertWebhookToken); err != nil {
+					return err
+				}
 			}
 
 			if err := config.ValidAlertName(cfg.AlertName); err != nil {
@@ -124,15 +141,37 @@ func alertsStep() Step {
 			// Prove it end-to-end so a wrong token/chat-id surfaces now.
 			said := loginsSaid(cfg.LoginAlerts(), len(quiet))
 			if !system.DryRun {
-				if err := alerts.Send(alerts.Alert{Text: "✅ forge: alerts are set. Here: the daily audit, health warnings, the tripwire, " + said + "."}); err != nil {
-					c.Notes = append(c.Notes, "⚠ alerts installed but the Telegram test message failed — check the bot token and chat ID in "+alertsEnvPath)
+				if err := alerts.Send(alerts.Alert{Kind: alerts.KindTest, Text: "✅ forge: alerts are set. Here: the daily audit, health warnings, the tripwire, " + said + "."}); err != nil {
+					c.Notes = append(c.Notes, "⚠ alerts installed but the test message failed — check "+sinkWords(cfg)+" in "+alertsEnvPath)
 					return nil
 				}
 			}
-			c.Notes = append(c.Notes, "Telegram alerts active: daily audit, health checks every 15 min, "+said+"; more than "+fmt.Sprint(alerts.DefaultMaxPerHour)+" an hour wait for a daily summary. Sent a test message.")
+			c.Notes = append(c.Notes, "Alerts active ("+sinkName(cfg)+"): daily audit, health checks every 15 min, "+said+"; more than "+fmt.Sprint(alerts.DefaultMaxPerHour)+" an hour wait for a daily summary. Sent a test message.")
 			return nil
 		},
 	}
+}
+
+// sinkName and sinkWords name where the alerts go, for the notes.
+func sinkName(cfg config.Config) string {
+	tg, mod := cfg.TelegramBotToken != "" && cfg.AlertsChatID != "", cfg.AlertWebhookURL != ""
+	switch {
+	case tg && mod:
+		return "Telegram and the hosting module"
+	case mod:
+		return "the hosting module"
+	}
+	return "Telegram"
+}
+
+func sinkWords(cfg config.Config) string {
+	switch sinkName(cfg) {
+	case "Telegram":
+		return "the bot token and chat ID"
+	case "the hosting module":
+		return "the module address and token"
+	}
+	return "the bot token and chat ID, and the module address and token"
 }
 
 // AlertsSteps sets up (or changes) Telegram alerts on their own: the machine
@@ -144,15 +183,16 @@ func AlertsSteps(cfg config.Config) ([]Step, *Context) {
 
 // alertsEnv is /etc/forge/alerts.env. The shell scripts source it as root, so
 // every value is a shape that can't run anything: the token and chat ID are
-// checked against what Telegram issues, the name and the quiet list are single
+// checked against what Telegram issues, the module's address and token against
+// their shapes, the name and the quiet list are single
 // quoted and can't hold a quote.
 func alertsEnv(cfg config.Config, quiet []netip.Prefix) string {
 	nets := make([]string, len(quiet))
 	for i, p := range quiet {
 		nets[i] = p.String()
 	}
-	return fmt.Sprintf("TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHAT_ID=%s\nALERT_NAME='%s'\nALERT_SSH_LOGIN=%s\nALERT_QUIET_FROM='%s'\nALERT_MAX_PER_HOUR=%d\nALERT_LOAD_PCT=%d\nALERT_DISK_PCT=%d\n",
-		cfg.TelegramBotToken, cfg.AlertsChatID, cfg.AlertName, cfg.LoginAlerts(), strings.Join(nets, " "),
+	return fmt.Sprintf("TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHAT_ID=%s\nALERT_WEBHOOK_URL='%s'\nALERT_WEBHOOK_TOKEN=%s\nALERT_NAME='%s'\nALERT_SSH_LOGIN=%s\nALERT_QUIET_FROM='%s'\nALERT_MAX_PER_HOUR=%d\nALERT_LOAD_PCT=%d\nALERT_DISK_PCT=%d\n",
+		cfg.TelegramBotToken, cfg.AlertsChatID, cfg.AlertWebhookURL, cfg.AlertWebhookToken, cfg.AlertName, cfg.LoginAlerts(), strings.Join(nets, " "),
 		alerts.DefaultMaxPerHour, cfg.AlertLoadPerCPU, cfg.AlertDiskPercent)
 }
 
@@ -300,16 +340,16 @@ CPUS=$(nproc 2>/dev/null || echo 1)
 LOAD15=$(awk '{print $3}' /proc/loadavg)
 PCT=$(awk -v l="$LOAD15" -v c="$CPUS" 'BEGIN{printf "%d",(l/c)*100}')
 if [ "$PCT" -ge "${ALERT_LOAD_PCT:-90}" ]; then
-  @FORGE@ alert send --key load --every 6h "⚠️ sustained load ${LOAD15} (${PCT}% of ${CPUS} CPUs) — check 'docker stats' / 'top'"
+  @FORGE@ alert send --kind health --key load --every 6h "⚠️ sustained load ${LOAD15} (${PCT}% of ${CPUS} CPUs) — check 'docker stats' / 'top'"
 fi
 
 DISK=$(df -P / | awk 'NR==2{gsub(/%/,"",$5);print $5}')
 if [ "$DISK" -ge "${ALERT_DISK_PCT:-85}" ]; then
-  @FORGE@ alert send --key disk --every 6h "⚠️ root filesystem ${DISK}% full"
+  @FORGE@ alert send --kind health --key disk --every 6h "⚠️ root filesystem ${DISK}% full"
 fi
 
 if [ -f /var/run/reboot-required ]; then
-  @FORGE@ alert send --key reboot --every 24h "🔄 reboot required (security updates pending)"
+  @FORGE@ alert send --kind health --key reboot --every 24h "🔄 reboot required (security updates pending)"
 fi
 
 @FORGE@ alert digest
@@ -323,7 +363,7 @@ set -u
 OUT=$(@FORGE@ audit --quiet 2>/dev/null)
 CODE=$?
 [ "$CODE" -eq 0 ] && exit 0
-@FORGE@ alert send --urgent --key audit --every 12h "🚨 forge audit found issues (severity $CODE):
+@FORGE@ alert send --urgent --kind audit --key audit --every 12h "🚨 forge audit found issues (severity $CODE):
 $OUT"
 `
 
