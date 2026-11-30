@@ -27,6 +27,7 @@ type fakeHost struct {
 	efi        bool
 	mounts     map[string]string // mount point -> source
 	parents    map[string]string // partition -> parent disk
+	types      map[string]string // device -> lsblk TYPE; unset is "disk"
 	debconf    string
 	dpkgOut    []string // successive dpkg-query answers
 	byID       []string // names of links in by-id, all pointing at /dev/vda
@@ -36,7 +37,7 @@ type fakeHost struct {
 func useFakeHost(t *testing.T, h *fakeHost) {
 	t.Helper()
 	dir := t.TempDir()
-	prev := [6]any{efiPath, diskByIDDir, dpkgList, debconfShow, findmntSource, lsblkParent}
+	prev := [7]any{efiPath, diskByIDDir, dpkgList, debconfShow, findmntSource, lsblkParent, lsblkType}
 	prevDry := system.DryRun
 	t.Cleanup(func() {
 		efiPath, diskByIDDir = prev[0].(string), prev[1].(string)
@@ -44,6 +45,7 @@ func useFakeHost(t *testing.T, h *fakeHost) {
 		debconfShow = prev[3].(func(string) (string, error))
 		findmntSource = prev[4].(func(string) (string, error))
 		lsblkParent = prev[5].(func(string) (string, error))
+		lsblkType = prev[6].(func(string) (string, error))
 		system.DryRun = prevDry
 		system.CommandLog = nil
 	})
@@ -94,6 +96,12 @@ func useFakeHost(t *testing.T, h *fakeHost) {
 		return "", errors.New("not a mount point")
 	}
 	lsblkParent = func(dev string) (string, error) { return h.parents[dev], nil }
+	lsblkType = func(dev string) (string, error) {
+		if k, ok := h.types[dev]; ok {
+			return k, nil
+		}
+		return "disk", nil
+	}
 }
 
 const grubUnset = "* grub-pc/install_devices:\n  grub-pc/timeout: 5\n"
@@ -280,5 +288,18 @@ func TestTripwireSteps(t *testing.T) {
 		if noted := strings.Contains(strings.Join(ctx.Notes, " "), "already on"); noted != had {
 			t.Errorf("had=%v: notes %v", had, ctx.Notes)
 		}
+	}
+}
+
+// On LVM /boot's parent is a partition (the PV), not a disk: grub must not go there.
+func TestBootDiskRefusesAPartition(t *testing.T) {
+	useFakeHost(t, &fakeHost{
+		mounts:  map[string]string{"/": "/dev/mapper/vg-root"},
+		parents: map[string]string{"/dev/mapper/vg-root": "vda3"},
+		types:   map[string]string{"/dev/vda3": "part"},
+		dpkgOut: []string{"ii base\n"},
+	})
+	if _, err := bootDisk(); err == nil || !strings.Contains(err.Error(), "isn't a whole disk") {
+		t.Fatalf("bootDisk() error = %v, want a refusal for a partition", err)
 	}
 }

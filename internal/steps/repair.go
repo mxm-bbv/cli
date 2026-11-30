@@ -22,6 +22,7 @@ var (
 	debconfShow   = func(pkg string) (string, error) { return system.Output("debconf-show", pkg) }
 	findmntSource = func(mount string) (string, error) { return system.Output("findmnt", "-no", "SOURCE", mount) }
 	lsblkParent   = func(dev string) (string, error) { return system.Output("lsblk", "-no", "PKNAME", dev) }
+	lsblkType     = func(dev string) (string, error) { return system.Output("lsblk", "-dno", "TYPE", dev) }
 )
 
 // halfInstalled parses dpkg-query output into the packages that are neither
@@ -94,6 +95,11 @@ func bootDisk() (string, error) {
 		return "", fmt.Errorf("/boot is on %q, which isn't a disk grub can be put on", d)
 	}
 	dev := "/dev/" + d
+	// On LVM or RAID the parent of /boot's device is a partition or an array,
+	// not a disk: grub must never be written there.
+	if kind, err := lsblkType(dev); err != nil || strings.TrimSpace(kind) != "disk" {
+		return "", fmt.Errorf("/boot sits on %s, which isn't a whole disk (LVM or RAID?): choose it yourself with dpkg-reconfigure grub-pc", dev)
+	}
 	if id := byIDLink(dev); id != "" {
 		return id, nil
 	}
