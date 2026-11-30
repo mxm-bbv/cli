@@ -56,7 +56,7 @@ type Report struct {
 		Logins     string   `json:"logins"`
 		Quiet      []string `json:"quiet"`
 	} `json:"alerting"`
-	// AlertsSink: where alerts go, "telegram", "module", "both" or "" (forge ≥ 0.15).
+	// AlertsSink: where alerts go, "telegram", "module", "both" or "" (forge ≥ 0.14).
 	AlertsSink string `json:"alerts_sink"`
 	// AutoUpdate: the timer that installs newer releases, and its last look (forge ≥ 0.7.1).
 	AutoUpdate update.AutoState `json:"auto_update"`
