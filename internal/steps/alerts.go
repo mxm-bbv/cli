@@ -10,6 +10,7 @@ import (
 	"github.com/mxm-bbv/cli/internal/alerts"
 	"github.com/mxm-bbv/cli/internal/config"
 	"github.com/mxm-bbv/cli/internal/system"
+	"github.com/mxm-bbv/cli/internal/tripwire"
 )
 
 // Telegram alerts turn the box into something that tells you when it is in
@@ -217,7 +218,14 @@ func withForge(script, self string) string {
 
 // tripwireStep schedules `forge tripwire` every minute. It runs last so its
 // baseline is the finished server, not forge's own work in progress.
-func tripwireStep() Step {
+func tripwireStep() Step { return tripwireStepKeeping(false) }
+
+// tripwireInstalled is the seam for "is there a baseline already".
+var tripwireInstalled = tripwire.Installed
+
+// tripwireStepKeeping is tripwireStep; with keep, a baseline that exists stays:
+// the module that turns the tripwire on later must not hide what changed since.
+func tripwireStepKeeping(keep bool) Step {
 	return Step{
 		Name: "Tripwire: alert on what intruders change",
 		Skip: func(c *Context) bool { return !c.Cfg.EnableAlerts || !c.Cfg.Tripwire },
@@ -226,6 +234,7 @@ func tripwireStep() Step {
 			if err != nil || self == "" {
 				self = "/usr/local/bin/forge"
 			}
+			had := tripwireInstalled()
 			if err := system.WriteFile("/etc/systemd/system/forge-tripwire.service", fmt.Sprintf(tripwireUnit, self), 0o644); err != nil {
 				return err
 			}
@@ -236,11 +245,17 @@ func tripwireStep() Step {
 				return err
 			}
 			// Baseline after the unit files exist, or they'd be the first alert.
-			if _, err := system.Run(self, "tripwire", "--baseline"); err != nil {
-				return err
+			if !(keep && had) {
+				if _, err := system.Run(self, "tripwire", "--baseline"); err != nil {
+					return err
+				}
 			}
 			if _, err := system.Run("systemctl", "enable", "--now", "forge-tripwire.timer"); err != nil {
 				return err
+			}
+			if keep && had {
+				c.Notes = append(c.Notes, "The tripwire was already on: its units are written again and its baseline is untouched (tripwire-baseline accepts the server as it is)")
+				return nil
 			}
 			c.Notes = append(c.Notes, "Tripwire armed: new SSH keys, users, sudo rights, open ports, services, cron jobs or SUID files reach Telegram within a minute (see the current state: sudo forge tripwire --show)")
 			return nil
@@ -442,3 +457,17 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 `
+
+// TripwireSteps turns the tripwire on for a server set up without it: the
+// machine mode's tripwire module. It needs alerts to be set up (that is where
+// its messages go) and leaves an existing baseline alone.
+func TripwireSteps(cfg config.Config) ([]Step, *Context, error) {
+	if set, ok := alertsSettings(); !ok || !set.Configured {
+		return nil, nil, errors.New("alerts aren't set up on this server: set them up first (the alerts module), the tripwire sends its messages there")
+	}
+	cfg.EnableAlerts, cfg.Tripwire = true, true
+	return []Step{tripwireStepKeeping(true)}, &Context{Cfg: cfg}, nil
+}
+
+// alertsSettings is the seam for this server's alert settings.
+var alertsSettings = alerts.Load

@@ -486,6 +486,26 @@ var modules = []module{
 		},
 	},
 	{
+		Name:        "tripwire",
+		Title:       "Tripwire",
+		Description: "Turns on the tripwire on a server set up without it: a check every minute for new SSH keys, users, sudo rights, open ports, services, cron jobs and SUID files. It records the server as it is now as the baseline; alerts go wherever this server's alerts go, so set them up first. Already on: the baseline stays as it was.",
+		build: func(map[string]string) ([]steps.Step, *steps.Context, error) {
+			cfg, _ := loadState()
+			return steps.TripwireSteps(cfg)
+		},
+	},
+	{
+		Name:        "repair-packages",
+		Title:       "Finish half-installed packages",
+		Description: "Finishes packages that apt left half-installed or half-configured (they make every later apt run fail). When it's GRUB on a BIOS server with no boot disk chosen, it chooses the disk that holds /boot first.",
+		Danger:      true,
+		build: func(map[string]string) ([]steps.Step, *steps.Context, error) {
+			cfg, _ := loadState()
+			st, ctx := steps.RepairPackagesSteps(cfg)
+			return st, ctx, nil
+		},
+	},
+	{
 		Name:        "alerts",
 		Title:       "Telegram alerts",
 		Description: "Where this server's alerts go (its own Telegram bot, the hosting module at an https address, or both: an urgent alert the module misses still goes to the bot) and which SSH logins are worth a message: a user's first from an address each day (the rest go to a daily summary), every one, or none. Logins from quiet addresses only count in the summary, and more than 12 alerts in an hour wait for it too — never the tripwire or the audit.",
@@ -922,7 +942,7 @@ func machineRun(out io.Writer, m *module, in map[string]string, st []steps.Step,
 			m.after(in)
 		}
 		// What forge just changed is not an intrusion.
-		if !system.DryRun && tripwire.Installed() && m.Name != "tripwire-baseline" {
+		if !system.DryRun && tripwire.Installed() && m.Name != "tripwire-baseline" && m.Name != "tripwire" {
 			tripwire.Run(true)
 		}
 	}
