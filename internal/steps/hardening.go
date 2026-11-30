@@ -544,7 +544,7 @@ func autoUpdatesStep() Step {
 				return err
 			}
 			conf := "APT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Unattended-Upgrade \"1\";\n"
-			if err := system.WriteFile("/etc/apt/apt.conf.d/20auto-upgrades", conf, 0o644); err != nil {
+			if err := system.WriteFile(autoUpgradesConf, conf, 0o644); err != nil {
 				return err
 			}
 			if _, err := system.Run("install", "-m", "0755", "-d", "/etc/needrestart/conf.d"); err != nil {
@@ -555,13 +555,14 @@ func autoUpdatesStep() Step {
 			}
 			// Kernel fixes only take effect after a reboot.
 			if c.Cfg.AutoReboot {
+				at := RebootTime(c.Cfg.AutoRebootTime)
 				reboot := "// forge: reboot when an update requires it\n" +
 					"Unattended-Upgrade::Automatic-Reboot \"true\";\n" +
-					"Unattended-Upgrade::Automatic-Reboot-Time \"04:00\";\n"
+					"Unattended-Upgrade::Automatic-Reboot-Time \"" + at + "\";\n"
 				if err := system.WriteFile(autoRebootConf, reboot, 0o644); err != nil {
 					return err
 				}
-				c.Notes = append(c.Notes, "Updates that need it reboot the server at 04:00 (server time) — give your containers a restart policy (restart: unless-stopped)")
+				c.Notes = append(c.Notes, "Updates that need it reboot the server at "+at+" (server time) — give your containers a restart policy (restart: unless-stopped)")
 			} else if err := system.RemoveFile(autoRebootConf); err != nil {
 				return err
 			}

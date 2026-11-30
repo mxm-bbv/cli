@@ -360,6 +360,17 @@ var modules = []module{
 		after: func(map[string]string) { rememberAgentRemoved() },
 	},
 	{
+		Name:        "tailscale-remove",
+		Title:       "Remove Tailscale",
+		Description: "Takes Tailscale off the server — it leaves the tailnet, the package goes with its state, then its apt source and the firewall's trust in tailscale0 — for a server reached over the internet instead. Refuses while SSH answers only over Tailscale. The tailscale module brings it back.",
+		Danger:      true,
+		build: func(map[string]string) ([]steps.Step, *steps.Context, error) {
+			cfg, _ := loadState()
+			return steps.RemoveTailscaleSteps(cfg)
+		},
+		after: func(map[string]string) { rememberTailscaleRemoved() },
+	},
+	{
 		Name:        "github",
 		Title:       "GitHub deploy keys",
 		Description: "Gives the deploy user a read-only deploy key for each repository, registered through the GitHub API: approve once with a one-time code. git clone git@github.com:owner/repo.git then works on the server.",
@@ -530,6 +541,72 @@ var modules = []module{
 		},
 	},
 	{
+		Name:        "security-updates",
+		Title:       "Security updates",
+		Description: "Whether the server installs security updates by itself every day (unattended-upgrades), and whether it then reboots at a time of its own day when one needs it. Services still on old libraries restart after an update.",
+		Inputs: []moduleInput{
+			{Name: "mode", Type: "choice", Label: "Security updates", Required: true, Options: []string{"on", "off"}},
+			{Name: "reboot", Type: "choice", Label: "Reboot when an update needs it", Options: yesNo},
+			{Name: "time", Type: "text", Label: "Reboot at", Help: "HH:MM in the server's own time; empty is 04:00"},
+		},
+		build: func(in map[string]string) ([]steps.Step, *steps.Context, error) {
+			cfg, err := securityUpdatesConfig(in)
+			if err != nil {
+				return nil, nil, err
+			}
+			st, ctx := steps.SecurityUpdatesSteps(cfg, in["mode"] == "on")
+			return st, ctx, nil
+		},
+		after: func(in map[string]string) {
+			if saved, ok := loadState(); ok {
+				if cfg, err := securityUpdatesConfig(in); err == nil {
+					saved.EnableAutoUpdates, saved.AutoReboot, saved.AutoRebootTime = cfg.EnableAutoUpdates, cfg.AutoReboot, cfg.AutoRebootTime
+					_ = saveState(saved)
+				}
+			}
+		},
+	},
+	{
+		Name:        "upgrade",
+		Title:       "Install updates",
+		Description: "Installs what apt has waiting, without questions: configuration files you changed stay, nothing is removed, services still on old libraries restart. The Docker Engine only when asked: every container restarts with it. Says whether the server then waits for a reboot.",
+		Inputs:      []moduleInput{{Name: "docker", Type: "choice", Label: "The Docker Engine too", Help: "every container restarts with it", Options: yesNo}},
+		build: func(in map[string]string) ([]steps.Step, *steps.Context, error) {
+			st, ctx := steps.UpgradeSteps(in["docker"] == "yes")
+			return st, ctx, nil
+		},
+	},
+	{
+		Name:        "reboot",
+		Title:       "Reboot",
+		Description: "Reboots the server in a minute, once this run has said so. Containers with a restart policy come back by themselves; the sites are down until they do.",
+		Danger:      true,
+		build: func(map[string]string) ([]steps.Step, *steps.Context, error) {
+			st, ctx := steps.RebootSteps()
+			return st, ctx, nil
+		},
+	},
+	{
+		Name:        "caddy-version",
+		Title:       "Caddy version",
+		Description: "Moves a Caddy that runs from the official image to another release: the tag in its compose file, the image pulled, the service up again. The old tag comes back if the new Caddy doesn't keep running.",
+		Inputs: []moduleInput{
+			{Name: "version", Type: "text", Label: "Release", Help: "like 2.11.9", Required: true},
+			{Name: "container", Type: "text", Label: "Container", Help: "empty: the one answering on :443"},
+		},
+		build: func(in map[string]string) ([]steps.Step, *steps.Context, error) {
+			if !steps.ValidCaddyRelease(in["version"]) {
+				return nil, nil, errors.New("version: a release like 2.11.9")
+			}
+			if in["container"] != "" && !steps.ValidContainerName(in["container"]) {
+				return nil, nil, errors.New("container: a container name")
+			}
+			cfg, _ := loadState()
+			st, ctx := steps.CaddyVersionSteps(cfg, in["version"], in["container"])
+			return st, ctx, nil
+		},
+	},
+	{
 		Name:        "update",
 		Title:       "Update forge",
 		Description: "Replaces this forge with the latest release, after checking its minisign signature and checksum. Fails closed. A program that keeps forge's version itself brings the release as a file instead: it's installed when its SHA256 matches, GitHub isn't asked, and automatic updates go off.",
@@ -575,6 +652,19 @@ var modules = []module{
 			}), &steps.Context{}, nil
 		},
 	},
+}
+
+// securityUpdatesConfig is the security-updates module's answers over the
+// setup's: a reboot only when asked, at the time given or 04:00.
+func securityUpdatesConfig(in map[string]string) (config.Config, error) {
+	cfg, _ := loadState()
+	if in["time"] != "" && !steps.ValidRebootTime(in["time"]) {
+		return cfg, errors.New("time: HH:MM, like 04:00")
+	}
+	cfg.EnableAutoUpdates = in["mode"] == "on"
+	cfg.AutoReboot = cfg.EnableAutoUpdates && in["reboot"] == "yes"
+	cfg.AutoRebootTime = steps.RebootTime(in["time"])
+	return cfg, nil
 }
 
 // alertsConfig is the alerts module's inputs over what the server has: an

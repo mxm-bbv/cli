@@ -270,6 +270,18 @@ func rememberAgentRemoved() {
 	}
 }
 
+// rememberTailscaleRemoved keeps a later setup from putting Tailscale (and a
+// tailnet-only Portainer Agent) back.
+func rememberTailscaleRemoved() {
+	if cfg, ok := loadState(); ok {
+		cfg.InstallTailscale = false
+		if cfg.PortainerAccess == config.PortainerTailnet {
+			cfg.InstallPortainer = false
+		}
+		_ = saveState(cfg)
+	}
+}
+
 // runTripwire is what the forge-tripwire timer runs every minute.
 func runTripwire(args []string) int {
 	if !requireRoot("tripwire") {
