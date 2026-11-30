@@ -1,6 +1,9 @@
 package alerts
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -253,5 +256,144 @@ func TestUrgentAlertsPassTheHourlyLimit(t *testing.T) {
 	_ = Send(Alert{Text: "🚨 Changes of the kind intruders make", Urgent: true})
 	if last := s.sent[len(s.sent)-1]; !strings.Contains(last, "🚨 Changes") {
 		t.Fatalf("the tripwire was held back: %v", s.sent)
+	}
+}
+
+// moduleServer is a stand-in for the hosting module: it records what it was
+// sent and answers with status.
+type moduleServer struct {
+	*httptest.Server
+	status  int
+	bodies  []map[string]any
+	headers []http.Header
+}
+
+func newModule(t *testing.T) *moduleServer {
+	t.Helper()
+	m := &moduleServer{status: 200}
+	m.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		m.bodies = append(m.bodies, body)
+		m.headers = append(m.headers, r.Header)
+		w.WriteHeader(m.status)
+	}))
+	t.Cleanup(m.Close)
+	return m
+}
+
+func (m *moduleServer) env() string {
+	return "ALERT_WEBHOOK_URL='" + m.URL + "/alerts'\nALERT_WEBHOOK_TOKEN=abcdefghijklmnopqrstuvwxyz012345\n"
+}
+
+func TestModuleOnlyGetsTheJSONAndTelegramIsNotCalled(t *testing.T) {
+	m := newModule(t)
+	s := newServer(t, m.env()+"ALERT_NAME='Votonia'\nALERT_SSH_LOGIN=all\n")
+	prev := Version
+	Version = "v0.14.0"
+	t.Cleanup(func() { Version = prev })
+
+	if err := Login("deploy", "203.0.113.7"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Send(Alert{Text: "⚠️ disk", Kind: "health", Key: "disk", Every: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.sent) != 0 || len(m.bodies) != 2 {
+		t.Fatalf("telegram %v, module %d", s.sent, len(m.bodies))
+	}
+	h := m.headers[0]
+	if h.Get("Authorization") != "Bearer abcdefghijklmnopqrstuvwxyz012345" || h.Get("Content-Type") != "application/json" || h.Get("User-Agent") != "forge/v0.14.0" {
+		t.Fatalf("headers %v", h)
+	}
+	b := m.bodies[0]
+	want := map[string]any{"v": 1.0, "forge": "v0.14.0", "host": "votonya", "name": "Votonia", "kind": "login", "urgent": false,
+		"text": "🔐 SSH login: deploy from 203.0.113.7", "key": "", "at": "2026-10-29T18:00:00Z"}
+	for k, v := range want {
+		if b[k] != v {
+			t.Errorf("%s = %v, want %v", k, b[k], v)
+		}
+	}
+	if l, _ := b["login"].(map[string]any); l["user"] != "deploy" || l["from"] != "203.0.113.7" {
+		t.Errorf("login = %v", b["login"])
+	}
+	b = m.bodies[1]
+	if _, has := b["login"]; has || b["kind"] != "health" || b["key"] != "disk" {
+		t.Errorf("second body %v", b)
+	}
+}
+
+func TestUnknownKindGoesAsMessage(t *testing.T) {
+	m := newModule(t)
+	newServer(t, m.env())
+	_ = Send(Alert{Text: "hi", Kind: "weird"})
+	_ = Send(Alert{Text: "hi again"})
+	if m.bodies[0]["kind"] != "message" || m.bodies[1]["kind"] != "message" {
+		t.Fatalf("%v", m.bodies)
+	}
+}
+
+func TestUrgentFallsBackToTelegramWhenTheModuleIsDown(t *testing.T) {
+	m := newModule(t)
+	m.status = 503
+	s := newServer(t, bot+m.env()+"ALERT_NAME='Votonia'\n")
+	if err := Send(Alert{Text: "🚨 new SSH key", Urgent: true, Kind: KindTripwire}); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.bodies) != 1 || len(s.sent) != 1 || s.sent[0] != "Votonia · 🚨 new SSH key" {
+		t.Fatalf("module %d, telegram %q", len(m.bodies), s.sent)
+	}
+}
+
+func TestNotUrgentFailureIsAnErrorAndTriedAgain(t *testing.T) {
+	m := newModule(t)
+	m.status = 500
+	s := newServer(t, bot+m.env())
+	a := Alert{Text: "⚠️ disk", Key: "disk", Every: 6 * time.Hour, Kind: KindHealth}
+	if err := Send(a); err == nil {
+		t.Fatal("a failed delivery said nothing")
+	}
+	if len(s.sent) != 0 {
+		t.Fatalf("a quiet alert went to Telegram: %v", s.sent)
+	}
+	m.status = 200
+	if err := Send(a); err != nil || len(m.bodies) != 2 {
+		t.Fatalf("retry: %v, %d posts", err, len(m.bodies))
+	}
+	if err := Send(a); err != nil || len(m.bodies) != 2 {
+		t.Fatal("once it went out, the pause holds")
+	}
+}
+
+func TestUrgentWithModuleDownAndNoBotIsAnError(t *testing.T) {
+	m := newModule(t)
+	m.status = 502
+	newServer(t, m.env())
+	if err := Send(Alert{Text: "x", Urgent: true}); err == nil {
+		t.Fatal("nothing delivered, no error")
+	}
+}
+
+func TestSinkAndConfigured(t *testing.T) {
+	for env, want := range map[string]string{
+		"": "", bot: "telegram",
+		"ALERT_WEBHOOK_URL='https://m.example/a'\nALERT_WEBHOOK_TOKEN=x\n":       "module",
+		bot + "ALERT_WEBHOOK_URL='https://m.example/a'\nALERT_WEBHOOK_TOKEN=x\n": "both",
+		"ALERT_WEBHOOK_URL='https://m.example/a'\n":                              "",
+	} {
+		s := SettingsFrom(ParseEnv(env))
+		if s.Sink() != want || s.Configured != (want != "") {
+			t.Errorf("%q: sink %q configured %v", env, s.Sink(), s.Configured)
+		}
+	}
+}
+
+func TestCapNoticeAndDigestKinds(t *testing.T) {
+	m := newModule(t)
+	newServer(t, m.env()+"ALERT_MAX_PER_HOUR=1\n")
+	_ = Send(Alert{Text: "one"})
+	_ = Send(Alert{Text: "two"})
+	if len(m.bodies) != 2 || m.bodies[1]["kind"] != "cap" {
+		t.Fatalf("%v", m.bodies)
 	}
 }

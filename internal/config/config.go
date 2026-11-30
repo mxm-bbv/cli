@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -102,12 +103,15 @@ type Config struct {
 	// first from an address in a day, the rest in the daily summary), all or
 	// off; "" follows alert_on_ssh_login. AlertQuietFrom's logins (IPs or
 	// networks) only count in the summary; AlertName starts every message.
-	AlertLogins      string   `yaml:"alert_logins,omitempty"`
-	AlertQuietFrom   []string `yaml:"alert_quiet_from,omitempty"`
-	AlertName        string   `yaml:"alert_name,omitempty"`
-	Tripwire         bool     `yaml:"tripwire"`           // minute-by-minute alert on what intruders change
-	AlertLoadPerCPU  int      `yaml:"alert_load_per_cpu"` // sustained load/CPU % to warn at (default 90)
-	AlertDiskPercent int      `yaml:"alert_disk_percent"` // root fs usage % to warn at (default 85)
+	AlertLogins    string   `yaml:"alert_logins,omitempty"`
+	AlertQuietFrom []string `yaml:"alert_quiet_from,omitempty"`
+	AlertName      string   `yaml:"alert_name,omitempty"`
+	// AlertWebhookURL is the hosting module that takes this server's alerts
+	// (https); its token is a secret and never written to disk.
+	AlertWebhookURL  string `yaml:"alert_webhook_url,omitempty"`
+	Tripwire         bool   `yaml:"tripwire"`           // minute-by-minute alert on what intruders change
+	AlertLoadPerCPU  int    `yaml:"alert_load_per_cpu"` // sustained load/CPU % to warn at (default 90)
+	AlertDiskPercent int    `yaml:"alert_disk_percent"` // root fs usage % to warn at (default 85)
 
 	// Runtime-only (not serialised)
 	CaddyPackageData string `yaml:"-"` // base64 of the .tar.gz a program sent for CaddyPackage
@@ -118,6 +122,8 @@ type Config struct {
 	// server gets the same one. "" = keep this box's, or generate the first.
 	AgentSecret      string `yaml:"-"`
 	TelegramBotToken string `yaml:"-"` // secret: prompted, never written to disk
+	// AlertWebhookToken is this server's bearer token at the module.
+	AlertWebhookToken string `yaml:"-"`
 }
 
 // Default returns a Config pre-filled with sensible defaults.
@@ -276,8 +282,16 @@ func (c Config) Validate() error {
 		if c.AlertDiskPercent < 1 || c.AlertDiskPercent > 100 {
 			return fmt.Errorf("alert_disk_percent %d: must be between 1 and 100", c.AlertDiskPercent)
 		}
-		if err := ValidTelegramChatID(c.AlertsChatID); err != nil {
-			return fmt.Errorf("alerts_chat_id %q: %w", c.AlertsChatID, err)
+		// A chat is required unless the module takes the alerts.
+		if c.AlertsChatID != "" || c.AlertWebhookURL == "" {
+			if err := ValidTelegramChatID(c.AlertsChatID); err != nil {
+				return fmt.Errorf("alerts_chat_id %q: %w", c.AlertsChatID, err)
+			}
+		}
+		if c.AlertWebhookURL != "" {
+			if err := ValidAlertWebhook(c.AlertWebhookURL); err != nil {
+				return fmt.Errorf("alert_webhook_url: %w", err)
+			}
 		}
 		if err := ValidAlertName(c.AlertName); err != nil {
 			return fmt.Errorf("alert_name %q: %w", c.AlertName, err)
@@ -313,6 +327,33 @@ var alertNameRe = regexp.MustCompile(`^[\p{L}\p{N} ._()#+-]{0,40}$`)
 func ValidAlertName(name string) error {
 	if !alertNameRe.MatchString(name) {
 		return errors.New("up to 40 letters, digits, spaces and . _ ( ) # + -")
+	}
+	return nil
+}
+
+// ValidAlertWebhook checks the hosting module's address. It goes into
+// alerts.env, which root's shell scripts source, so beyond being an https URL
+// it can hold nothing a shell would act on.
+func ValidAlertWebhook(raw string) error {
+	if raw == "" || len(raw) > 300 {
+		return errors.New("the module address is an https address of up to 300 characters")
+	}
+	if strings.ContainsAny(raw, " \t\r\n'\"`$\\") {
+		return errors.New("the module address can't hold spaces, quotes, $, backticks or backslashes")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return errors.New("the module address must be an https:// address with a host")
+	}
+	return nil
+}
+
+var alertWebhookTokenRe = regexp.MustCompile(`^[A-Za-z0-9_-]{32,128}$`)
+
+// ValidAlertWebhookToken checks this server's token at the module.
+func ValidAlertWebhookToken(t string) error {
+	if !alertWebhookTokenRe.MatchString(t) {
+		return errors.New("the module token is 32 to 128 letters, digits, - or _")
 	}
 	return nil
 }

@@ -230,6 +230,7 @@ func setupConfig(in map[string]string) (config.Config, error) {
 		}
 		cfg.EnableAlerts = true
 		cfg.TelegramBotToken, cfg.AlertsChatID = from.TelegramBotToken, from.AlertsChatID
+		cfg.AlertWebhookURL, cfg.AlertWebhookToken = from.AlertWebhookURL, from.AlertWebhookToken
 		cfg.AlertName, cfg.AlertLogins, cfg.AlertQuietFrom = from.AlertName, from.AlertLogins, from.AlertQuietFrom
 		cfg.AlertOnSSHLogin = from.AlertLogins != alerts.LoginsOff
 	}
@@ -487,7 +488,7 @@ var modules = []module{
 	{
 		Name:        "alerts",
 		Title:       "Telegram alerts",
-		Description: "Where this server's alerts go and which SSH logins are worth a message: a user's first from an address each day (the rest go to a daily summary), every one, or none. Logins from quiet addresses only count in the summary, and more than 12 alerts in an hour wait for it too — never the tripwire or the audit.",
+		Description: "Where this server's alerts go (its own Telegram bot, the hosting module at an https address, or both: an urgent alert the module misses still goes to the bot) and which SSH logins are worth a message: a user's first from an address each day (the rest go to a daily summary), every one, or none. Logins from quiet addresses only count in the summary, and more than 12 alerts in an hour wait for it too — never the tripwire or the audit.",
 		Danger:      true, // it can mute what would tell you about an intruder
 		Inputs: []moduleInput{
 			{Name: "token", Type: "secret", Label: "Bot token", Help: "from @BotFather; empty keeps the bot this server has"},
@@ -495,6 +496,9 @@ var modules = []module{
 			{Name: "name", Type: "text", Label: "Name in messages", Help: "every alert starts with it; empty: the hostname"},
 			{Name: "logins", Type: "choice", Label: "SSH logins", Options: []string{alerts.LoginsNew, alerts.LoginsAll, alerts.LoginsOff}},
 			{Name: "quiet", Type: "text", Label: "Quiet addresses", Help: "IPs or networks whose logins only count in the summary, e.g. 203.0.113.7 100.64.0.0/10"},
+			{Name: "webhook", Type: "text", Label: "Module address", Help: "https address of the hosting module that takes alerts; empty keeps this server's"},
+			{Name: "webhook_token", Type: "secret", Label: "Module token", Help: "this server's token at the module; empty keeps it"},
+			{Name: "telegram", Type: "choice", Label: "Telegram bot on this server", Options: []string{"keep", "off"}, Help: "off removes the bot token and chat from this server; only with a module address set"},
 		},
 		build: func(in map[string]string) ([]steps.Step, *steps.Context, error) {
 			cfg, err := alertsConfig(in)
@@ -513,7 +517,7 @@ var modules = []module{
 			if !ok {
 				return
 			}
-			saved.EnableAlerts, saved.AlertsChatID = true, cfg.AlertsChatID
+			saved.EnableAlerts, saved.AlertsChatID, saved.AlertWebhookURL = true, cfg.AlertsChatID, cfg.AlertWebhookURL
 			saved.AlertName, saved.AlertLogins, saved.AlertQuietFrom = cfg.AlertName, cfg.AlertLogins, cfg.AlertQuietFrom
 			saved.AlertOnSSHLogin = cfg.AlertLogins != alerts.LoginsOff
 			_ = saveState(saved)
@@ -668,21 +672,46 @@ func securityUpdatesConfig(in map[string]string) (config.Config, error) {
 }
 
 // alertsConfig is the alerts module's inputs over what the server has: an
-// empty token or chat keeps the server's own, so a program can change the
-// name or the quiet list without handing the bot around again.
+// empty token, chat, module address or module token keeps the server's own, so
+// a program can change the name or the quiet list without handing the bot
+// around again. The bot and the module are each enough on their own.
 func alertsConfig(in map[string]string) (config.Config, error) {
 	cfg, _ := loadState()
 	cur := alerts.ReadEnv()
 	cfg.TelegramBotToken = firstOf(in["token"], cur["TELEGRAM_BOT_TOKEN"])
 	cfg.AlertsChatID = firstOf(in["chat"], cur["TELEGRAM_CHAT_ID"], cfg.AlertsChatID)
-	if cfg.TelegramBotToken == "" || cfg.AlertsChatID == "" {
-		return cfg, errors.New("this server has no Telegram bot yet: give the bot token and the chat ID")
+	cfg.AlertWebhookURL = firstOf(in["webhook"], cur["ALERT_WEBHOOK_URL"], cfg.AlertWebhookURL)
+	cfg.AlertWebhookToken = firstOf(in["webhook_token"], cur["ALERT_WEBHOOK_TOKEN"])
+	switch in["telegram"] {
+	case "", "keep":
+	case "off":
+		if cfg.AlertWebhookURL == "" || cfg.AlertWebhookToken == "" {
+			return cfg, errors.New("telegram off: give the module address and token first, or this server would have nowhere to send alerts")
+		}
+		cfg.TelegramBotToken, cfg.AlertsChatID = "", ""
+	default:
+		return cfg, errors.New("telegram: keep or off")
 	}
-	if err := config.ValidTelegramToken(cfg.TelegramBotToken); err != nil {
-		return cfg, err
+	telegram := cfg.TelegramBotToken != "" || cfg.AlertsChatID != ""
+	module := cfg.AlertWebhookURL != "" || cfg.AlertWebhookToken != ""
+	if !telegram && !module {
+		return cfg, errors.New("this server has no Telegram bot yet and no module address: give the bot token and the chat ID, or the module address and token")
 	}
-	if err := config.ValidTelegramChatID(cfg.AlertsChatID); err != nil {
-		return cfg, err
+	if telegram {
+		if err := config.ValidTelegramToken(cfg.TelegramBotToken); err != nil {
+			return cfg, err
+		}
+		if err := config.ValidTelegramChatID(cfg.AlertsChatID); err != nil {
+			return cfg, err
+		}
+	}
+	if module {
+		if err := config.ValidAlertWebhook(cfg.AlertWebhookURL); err != nil {
+			return cfg, err
+		}
+		if err := config.ValidAlertWebhookToken(cfg.AlertWebhookToken); err != nil {
+			return cfg, err
+		}
 	}
 	if err := config.ValidAlertName(in["name"]); err != nil {
 		return cfg, fmt.Errorf("name: %w", err)

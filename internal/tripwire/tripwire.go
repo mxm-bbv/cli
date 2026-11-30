@@ -42,8 +42,10 @@ type state struct {
 var (
 	Root      = "/"
 	StatePath = "/var/lib/forge/tripwire.json"
-	notify    = func(msg string) error { return alerts.Send(alerts.Alert{Text: msg, Urgent: true}) }
-	output    = func(name string, args ...string) string {
+	notify    = func(msg string) error {
+		return alerts.Send(alerts.Alert{Text: msg, Urgent: true, Kind: alerts.KindTripwire})
+	}
+	output = func(name string, args ...string) string {
 		out, _ := exec.Command(name, args...).Output()
 		return string(out)
 	}

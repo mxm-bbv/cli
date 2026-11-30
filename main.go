@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/mxm-bbv/cli/internal/alerts"
 	"github.com/mxm-bbv/cli/internal/audit"
 	"github.com/mxm-bbv/cli/internal/config"
 	"github.com/mxm-bbv/cli/internal/lint"
@@ -25,6 +26,7 @@ var version = "dev"
 
 func main() {
 	ui.Brand = "forge " + version
+	alerts.Version = version
 	// Subcommands are dispatched before flag parsing so they can take their own
 	// arguments. The wizard is the default when no subcommand is given.
 	if len(os.Args) > 1 {

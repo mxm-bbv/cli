@@ -378,3 +378,43 @@ func TestUnprovisionedUser(t *testing.T) {
 		}
 	}
 }
+
+// The module alone is enough for alerts; Telegram can be dropped only when it
+// is set; empty inputs keep what alerts.env has.
+func TestAlertsModuleWebhookAlone(t *testing.T) {
+	prev := alerts.EnvPath
+	alerts.EnvPath = filepath.Join(t.TempDir(), "alerts.env")
+	t.Cleanup(func() { alerts.EnvPath = prev })
+
+	const wtoken = "abcdefghijklmnopqrstuvwxyz012345"
+	cfg, err := alertsConfig(map[string]string{"webhook": "https://hosting.example.com/alerts", "webhook_token": wtoken})
+	if err != nil || cfg.TelegramBotToken != "" || cfg.AlertWebhookURL != "https://hosting.example.com/alerts" || cfg.AlertWebhookToken != wtoken {
+		t.Fatalf("webhook alone: %v %+v", err, cfg)
+	}
+	if _, err := alertsConfig(map[string]string{"webhook": "http://hosting.example.com/alerts", "webhook_token": wtoken}); err == nil {
+		t.Error("http accepted")
+	}
+	if _, err := alertsConfig(map[string]string{"webhook": "https://hosting.example.com/alerts"}); err == nil {
+		t.Error("an address without a token accepted")
+	}
+	if _, err := alertsConfig(map[string]string{"telegram": "off"}); err == nil || !strings.Contains(err.Error(), "telegram off") {
+		t.Errorf("off with no module: %v", err)
+	}
+
+	const token = "123456789:AAexampleexampleexampleexampleexample"
+	env := "TELEGRAM_BOT_TOKEN=" + token + "\nTELEGRAM_CHAT_ID=42\nALERT_WEBHOOK_URL='https://hosting.example.com/alerts'\nALERT_WEBHOOK_TOKEN=" + wtoken + "\n"
+	if err := os.WriteFile(alerts.EnvPath, []byte(env), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = alertsConfig(map[string]string{"name": "x"})
+	if err != nil || cfg.TelegramBotToken != token || cfg.AlertWebhookToken != wtoken {
+		t.Fatalf("keeps both: %v %+v", err, cfg)
+	}
+	cfg, err = alertsConfig(map[string]string{"telegram": "off"})
+	if err != nil || cfg.TelegramBotToken != "" || cfg.AlertsChatID != "" || cfg.AlertWebhookURL == "" {
+		t.Fatalf("off: %v %+v", err, cfg)
+	}
+	if _, err := alertsConfig(map[string]string{"telegram": "maybe"}); err == nil {
+		t.Error("telegram: maybe accepted")
+	}
+}

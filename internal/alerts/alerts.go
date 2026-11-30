@@ -1,5 +1,8 @@
-// Package alerts is how forge talks to Telegram. Every message goes through
-// Send, which names the server, keeps a repeat from going out again within its
+// Package alerts is how forge says something to the people who run the server:
+// to Telegram through the bot on the server, and/or to the hosting module over
+// HTTPS (which routes it through the studio's bot with urgency, quiet hours and
+// a morning digest, so the bot token needn't live on servers). Every message
+// goes through Send, which names the server, keeps a repeat from going out again within its
 // pause, holds back what goes over the hourly limit, and counts what it didn't
 // send for the daily summary. SSH logins go through Login, which decides which
 // of them are worth a message at all: an alert that fires on every connection
@@ -7,9 +10,11 @@
 package alerts
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -26,9 +31,39 @@ var (
 	EnvPath   = "/etc/forge/alerts.env"
 	StateDir  = "/var/lib/forge/alerts"
 	transport = func(msg string) error { return exec.Command("/usr/local/lib/forge/notify.sh", msg).Run() }
-	now       = time.Now
-	hostname  = func() string { h, _ := os.Hostname(); return h }
+	// webhook posts the JSON to the module; any 2xx is delivered.
+	webhook  = postWebhook
+	now      = time.Now
+	hostname = func() string { h, _ := os.Hostname(); return h }
 )
+
+// Version is the forge release named in what the module receives; main sets it.
+var Version = "dev"
+
+// webhookTimeout bounds one delivery: a login hook or the health timer must
+// not hang on a module that is down.
+const webhookTimeout = 10 * time.Second
+
+// What an alert is about, for the module's routing. Anything else is "message".
+const (
+	KindLogin    = "login"
+	KindTripwire = "tripwire"
+	KindAudit    = "audit"
+	KindHealth   = "health"
+	KindDigest   = "digest"
+	KindCap      = "cap" // the "more than N an hour" notice
+	KindTest     = "test"
+	KindMessage  = "message"
+)
+
+// NormalizeKind maps an unknown kind (an older or newer script) to "message".
+func NormalizeKind(k string) string {
+	switch k {
+	case KindLogin, KindTripwire, KindAudit, KindHealth, KindDigest, KindCap, KindTest:
+		return k
+	}
+	return KindMessage
+}
 
 // DefaultMaxPerHour is how many messages a server sends in an hour before the
 // rest wait for the daily summary.
@@ -51,11 +86,15 @@ const (
 
 // Settings is what alerts.env says beyond the bot itself.
 type Settings struct {
-	Configured bool   // a bot token and a chat are set
-	Name       string // how messages name this server; "" = its hostname
-	Logins     string // new, all or off
-	Quiet      []netip.Prefix
-	MaxPerHour int
+	Configured bool   // somewhere to send to: Telegram or the module
+	Telegram   bool   // a bot token and a chat are set
+	WebhookURL string // the hosting module's address (https)
+	// WebhookToken is this server's bearer token at the module.
+	WebhookToken string
+	Name         string // how messages name this server; "" = its hostname
+	Logins       string // new, all or off
+	Quiet        []netip.Prefix
+	MaxPerHour   int
 }
 
 // Alert is one message.
@@ -71,6 +110,10 @@ type Alert struct {
 	// hourly limit: otherwise a flood of logins from new addresses would push
 	// the one message that matters into tomorrow's summary.
 	Urgent bool
+	// Kind says what the alert is about (Kind* constants; "" = message).
+	Kind string
+	// LoginUser and LoginFrom are who came from where, for kind login.
+	LoginUser, LoginFrom string
 }
 
 // ParseEnv reads alerts.env: KEY=VALUE lines, a value optionally in single
@@ -142,16 +185,35 @@ func ParseQuiet(s string) ([]netip.Prefix, error) {
 // SettingsFrom turns alerts.env's values into Settings.
 func SettingsFrom(vals map[string]string) Settings {
 	s := Settings{
-		Configured: vals["TELEGRAM_BOT_TOKEN"] != "" && vals["TELEGRAM_CHAT_ID"] != "",
-		Name:       vals["ALERT_NAME"],
-		Logins:     LoginMode(vals["ALERT_SSH_LOGIN"]),
-		MaxPerHour: DefaultMaxPerHour,
+		Telegram:     vals["TELEGRAM_BOT_TOKEN"] != "" && vals["TELEGRAM_CHAT_ID"] != "",
+		WebhookURL:   vals["ALERT_WEBHOOK_URL"],
+		WebhookToken: vals["ALERT_WEBHOOK_TOKEN"],
+		Name:         vals["ALERT_NAME"],
+		Logins:       LoginMode(vals["ALERT_SSH_LOGIN"]),
+		MaxPerHour:   DefaultMaxPerHour,
 	}
 	if n, err := strconv.Atoi(vals["ALERT_MAX_PER_HOUR"]); err == nil && n > 0 {
 		s.MaxPerHour = n
 	}
 	s.Quiet, _ = ParseQuiet(vals["ALERT_QUIET_FROM"])
+	s.Configured = s.Telegram || s.Module()
 	return s
+}
+
+// Module reports whether alerts go to the hosting module.
+func (s Settings) Module() bool { return s.WebhookURL != "" && s.WebhookToken != "" }
+
+// Sink says where this server's alerts go: telegram, module, both or "".
+func (s Settings) Sink() string {
+	switch {
+	case s.Telegram && s.Module():
+		return "both"
+	case s.Telegram:
+		return "telegram"
+	case s.Module():
+		return "module"
+	}
+	return ""
 }
 
 // Load reads this server's Settings; ok is false when alerts aren't set up.
@@ -284,11 +346,11 @@ func send(st *state, t time.Time, set Settings, a Alert) error {
 		}
 		if t.Sub(st.CapWarned) >= time.Hour {
 			st.CapWarned = t
-			return transport(set.label() + fmt.Sprintf("⏸ More than %d alerts in an hour: the rest wait for the daily summary.", set.MaxPerHour))
+			return deliver(set, Alert{Kind: KindCap, Text: fmt.Sprintf("⏸ More than %d alerts in an hour: the rest wait for the daily summary.", set.MaxPerHour)}, t)
 		}
 		return nil
 	}
-	if err := transport(set.label() + a.Text); err != nil {
+	if err := deliver(set, a, t); err != nil {
 		return err // not marked as sent: the next try goes out
 	}
 	st.Sent = append(st.Sent, t)
@@ -296,6 +358,74 @@ func send(st *state, t time.Time, set Settings, a Alert) error {
 		st.Keys[a.Key] = t
 	}
 	return nil
+}
+
+// wireBody is what the module receives (v 1).
+type wireBody struct {
+	V      int        `json:"v"`
+	Forge  string     `json:"forge"`
+	Host   string     `json:"host"`
+	Name   string     `json:"name"`
+	Kind   string     `json:"kind"`
+	Urgent bool       `json:"urgent"`
+	Text   string     `json:"text"` // without the "name · " label
+	Key    string     `json:"key"`
+	Login  *wireLogin `json:"login,omitempty"`
+	At     string     `json:"at"`
+}
+
+type wireLogin struct {
+	User string `json:"user"`
+	From string `json:"from"`
+}
+
+func (s Settings) body(a Alert, t time.Time) ([]byte, error) {
+	b := wireBody{V: 1, Forge: Version, Host: hostname(), Name: s.Name, Kind: NormalizeKind(a.Kind),
+		Urgent: a.Urgent, Text: a.Text, Key: a.Key, At: t.UTC().Format(time.RFC3339)}
+	if b.Kind == KindLogin {
+		b.Login = &wireLogin{User: a.LoginUser, From: a.LoginFrom}
+	}
+	return json.Marshal(b)
+}
+
+func postWebhook(url, token string, body []byte) error {
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "forge/"+Version)
+	resp, err := (&http.Client{Timeout: webhookTimeout}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fmt.Errorf("the module answered %s", resp.Status)
+	}
+	return nil
+}
+
+// deliver puts one alert where this server sends them. The module comes first;
+// when it can't be reached an urgent alert (the tripwire, an audit finding) still goes to the server's own
+// bot if it has one: signs of a break-in must not depend on the module being
+// up. Anything else the module misses is an error, so it isn't marked as sent
+// and the next try goes out.
+func deliver(set Settings, a Alert, t time.Time) error {
+	if set.Module() {
+		body, err := set.body(a, t)
+		if err == nil {
+			err = webhook(set.WebhookURL, set.WebhookToken, body)
+		}
+		if err == nil {
+			return nil
+		}
+		if !(set.Telegram && a.Urgent) {
+			return err
+		}
+	}
+	return transport(set.label() + a.Text)
 }
 
 // Login decides on one SSH login (pam_exec's PAM_USER and PAM_RHOST).
@@ -317,7 +447,7 @@ func Login(user, rhost string) error {
 			return nil
 		})
 	}
-	a := Alert{Text: "🔐 SSH login: " + who}
+	a := Alert{Text: "🔐 SSH login: " + who, Kind: KindLogin, LoginUser: user, LoginFrom: rhost}
 	if set.Logins == LoginsNew {
 		a.Key, a.Every, a.Login = "login:"+user+"@"+rhost, loginPause, who
 		if user == "root" {
@@ -345,7 +475,7 @@ func Digest() error {
 			return nil
 		}
 		if lines := summary(st); len(lines) > 0 {
-			if err := transport(set.label() + "📋 Last 24 hours, not sent one by one:\n" + strings.Join(lines, "\n")); err != nil {
+			if err := deliver(set, Alert{Kind: KindDigest, Text: "📋 Last 24 hours, not sent one by one:\n" + strings.Join(lines, "\n")}, t); err != nil {
 				return err
 			}
 		}

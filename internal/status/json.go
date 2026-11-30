@@ -56,6 +56,8 @@ type Report struct {
 		Logins     string   `json:"logins"`
 		Quiet      []string `json:"quiet"`
 	} `json:"alerting"`
+	// AlertsSink: where alerts go, "telegram", "module", "both" or "" (forge ≥ 0.14).
+	AlertsSink string `json:"alerts_sink"`
 	// AutoUpdate: the timer that installs newer releases, and its last look (forge ≥ 0.7.1).
 	AutoUpdate update.AutoState `json:"auto_update"`
 	// Updates: how the server takes its security updates (forge ≥ 0.13).
@@ -110,6 +112,7 @@ func Collect(version string) Report {
 	r.Alerting.Quiet = []string{}
 	if set, ok := alerts.Load(); ok {
 		r.Alerting.Configured, r.Alerting.Name, r.Alerting.Logins = set.Configured, set.Name, set.Logins
+		r.AlertsSink = set.Sink()
 		for _, p := range set.Quiet {
 			r.Alerting.Quiet = append(r.Alerting.Quiet, p.String())
 		}
