@@ -37,7 +37,7 @@ type fakeHost struct {
 func useFakeHost(t *testing.T, h *fakeHost) {
 	t.Helper()
 	dir := t.TempDir()
-	prev := [7]any{efiPath, diskByIDDir, dpkgList, debconfShow, findmntSource, lsblkParent, lsblkType}
+	prev := [8]any{efiPath, diskByIDDir, dpkgList, debconfShow, findmntSource, lsblkParent, lsblkType, deviceExists}
 	prevDry := system.DryRun
 	t.Cleanup(func() {
 		efiPath, diskByIDDir = prev[0].(string), prev[1].(string)
@@ -46,6 +46,7 @@ func useFakeHost(t *testing.T, h *fakeHost) {
 		findmntSource = prev[4].(func(string) (string, error))
 		lsblkParent = prev[5].(func(string) (string, error))
 		lsblkType = prev[6].(func(string) (string, error))
+		deviceExists = prev[7].(func(string) bool)
 		system.DryRun = prevDry
 		system.CommandLog = nil
 	})
@@ -96,6 +97,14 @@ func useFakeHost(t *testing.T, h *fakeHost) {
 		return "", errors.New("not a mount point")
 	}
 	lsblkParent = func(dev string) (string, error) { return h.parents[dev], nil }
+	// On the fake box /dev/vda and its by-id links exist; nothing else does.
+	deviceExists = func(dev string) bool {
+		if dev == "/dev/vda" {
+			return true
+		}
+		_, err := os.Stat(filepath.Join(diskByIDDir, filepath.Base(dev)))
+		return strings.HasPrefix(dev, "/dev/disk/by-id/") && err == nil
+	}
 	lsblkType = func(dev string) (string, error) {
 		if k, ok := h.types[dev]; ok {
 			return k, nil
@@ -228,9 +237,10 @@ func TestRepairPackagesNothingToDo(t *testing.T) {
 
 func TestRepairPackagesEFIAndChosenDisk(t *testing.T) {
 	for name, h := range map[string]*fakeHost{
-		"efi":         {efi: true, debconf: grubUnset, dpkgOut: []string{"iF  grub-pc\n"}},
-		"disk chosen": {debconf: "* grub-pc/install_devices: /dev/vda\n", dpkgOut: []string{"iF  grub-pc\n"}},
-		"not grub-pc": {debconf: grubUnset, dpkgOut: []string{"iF  libfoo\n"}},
+		"efi":                                {efi: true, debconf: grubUnset, dpkgOut: []string{"iF  grub-pc\n"}},
+		"disk chosen":                        {debconf: "* grub-pc/install_devices: /dev/vda\n", dpkgOut: []string{"iF  grub-pc\n"}},
+		"one of two chosen disks still here": {debconf: "* grub-pc/install_devices: /dev/disk/by-id/scsi-0QEMU_gone, /dev/vda\n", dpkgOut: []string{"iF  grub-pc\n"}},
+		"not grub-pc":                        {debconf: grubUnset, dpkgOut: []string{"iF  libfoo\n"}},
 	} {
 		useFakeHost(t, h)
 		st, ctx := RepairPackagesSteps(config.Default())
@@ -301,5 +311,20 @@ func TestBootDiskRefusesAPartition(t *testing.T) {
 	})
 	if _, err := bootDisk(); err == nil || !strings.Contains(err.Error(), "isn't a whole disk") {
 		t.Fatalf("bootDisk() error = %v, want a refusal for a partition", err)
+	}
+}
+
+// library-1, 2026-12-01: the server moved to other hardware and debconf still
+// named the old controller's disk; grub-install refused it. A chosen disk that
+// no longer exists counts as none chosen.
+func TestGrubNeedsDiskWhenTheChosenOneIsGone(t *testing.T) {
+	useFakeHost(t, &fakeHost{
+		mounts:  map[string]string{"/": "/dev/vda1"},
+		parents: map[string]string{"/dev/vda1": "vda"},
+		debconf: "* grub-pc/install_devices: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi0-0-0-0\n",
+		dpkgOut: []string{"iF  grub-pc\n"},
+	})
+	if !grubNeedsDisk([]string{"grub-pc"}) {
+		t.Fatal("grubNeedsDisk() = false, want true for a chosen disk that no longer exists")
 	}
 }
