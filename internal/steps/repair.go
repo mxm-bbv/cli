@@ -23,6 +23,7 @@ var (
 	findmntSource = func(mount string) (string, error) { return system.Output("findmnt", "-no", "SOURCE", mount) }
 	lsblkParent   = func(dev string) (string, error) { return system.Output("lsblk", "-no", "PKNAME", dev) }
 	lsblkType     = func(dev string) (string, error) { return system.Output("lsblk", "-dno", "TYPE", dev) }
+	deviceExists  = func(dev string) bool { _, err := os.Stat(dev); return err == nil }
 )
 
 // halfInstalled parses dpkg-query output into the packages that are neither
@@ -153,7 +154,20 @@ func grubNeedsDisk(pkgs []string) bool {
 	}
 	for _, line := range strings.Split(out, "\n") {
 		if i := strings.Index(line, "grub-pc/install_devices:"); i >= 0 {
-			return strings.TrimSpace(line[i+len("grub-pc/install_devices:"):]) == ""
+			return !anyDeviceExists(strings.TrimSpace(line[i+len("grub-pc/install_devices:"):]))
+		}
+	}
+	return false
+}
+
+// anyDeviceExists tells whether a debconf multiselect of devices ("a, b") still
+// names a device on this machine. One moved to other hardware keeps the old
+// one (a /dev/disk/by-id link of the old controller), and grub-install then
+// refuses: that counts as no disk chosen.
+func anyDeviceExists(list string) bool {
+	for _, dev := range strings.Split(list, ",") {
+		if dev = strings.TrimSpace(dev); dev != "" && deviceExists(dev) {
+			return true
 		}
 	}
 	return false
@@ -188,7 +202,7 @@ func RepairPackagesSteps(cfg config.Config) ([]Step, *Context) {
 				if err := system.RunInput("grub-pc grub-pc/install_devices multiselect "+dev+"\n", "debconf-set-selections"); err != nil {
 					return err
 				}
-				c.Notes = append(c.Notes, "GRUB had no boot disk chosen: it goes on "+dev+", the disk that holds /boot")
+				c.Notes = append(c.Notes, "GRUB had no boot disk chosen, or one this machine no longer has: it goes on "+dev+", the disk that holds /boot")
 				return nil
 			},
 		},
